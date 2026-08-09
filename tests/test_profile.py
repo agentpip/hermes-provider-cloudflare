@@ -122,3 +122,57 @@ def test_insecure_override_cannot_replace_account_derived_endpoint():
 
     assert profile.base_url == ("https://api.cloudflare.com/client/v4/accounts/safe-account/ai/v1")
     assert profile.env_vars == ("CLOUDFLARE_WORKERS_AI_API_TOKEN",)
+
+
+def test_build_profile_falls_back_to_hermes_env_for_account_id(tmp_path, monkeypatch):
+    # Hermes resolves credentials from $HERMES_HOME/.env but does not export
+    # them into os.environ; build_profile() (called with env=None) must still
+    # resolve the account id so the endpoint/catalog URLs are built.
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / ".env").write_text(
+        "# cloudflare config\n"
+        "\n"
+        "CLOUDFLARE_ACCOUNT_ID=env-account-789\n"
+        'CLOUDFLARE_WORKERS_AI_API_TOKEN="quoted-token"\n'
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_WORKERS_AI_BASE_URL", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_AI_GATEWAY_ID", raising=False)
+
+    profile = build_profile()
+
+    assert profile.base_url == "https://api.cloudflare.com/client/v4/accounts/env-account-789/ai/v1"
+    assert profile.env_vars == ("CLOUDFLARE_WORKERS_AI_API_TOKEN",)
+
+
+def test_explicit_env_takes_precedence_over_hermes_env(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / ".env").write_text("CLOUDFLARE_ACCOUNT_ID=from-dotenv\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    profile = build_profile({"CLOUDFLARE_ACCOUNT_ID": "from-caller"})
+
+    assert "from-caller" in profile.base_url
+    assert "from-dotenv" not in profile.base_url
+
+
+def test_load_dotenv_values_strips_quotes_and_skips_comments(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / ".env").write_text(
+        "# comment\n"
+        "\n"
+        "CLOUDFLARE_ACCOUNT_ID='acct'\n"
+        'CLOUDFLARE_WORKERS_AI_API_TOKEN="tok"\n'
+        "NOT_A_PAIR\n"
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    values = profile_module._load_dotenv_values()
+
+    assert values["CLOUDFLARE_ACCOUNT_ID"] == "acct"
+    assert values["CLOUDFLARE_WORKERS_AI_API_TOKEN"] == "tok"
+    assert "NOT_A_PAIR" not in values
