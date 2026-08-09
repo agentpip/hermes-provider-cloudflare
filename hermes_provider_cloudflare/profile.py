@@ -82,9 +82,55 @@ class CloudflareProfile(ProviderProfile):
         )
 
 
+def _load_dotenv_values() -> dict:
+    """Read simple KEY=VALUE pairs from ``$HERMES_HOME/.env`` (default ~/.hermes).
+
+    Hermes resolves provider credentials from this file but does not export them
+    into ``os.environ``. A provider that needs configuration beyond the API
+    token -- here the account id used to build the inference and catalog URLs --
+    therefore cannot see it via ``os.environ`` alone.
+    """
+    home = os.environ.get("HERMES_HOME") or os.path.join(os.path.expanduser("~"), ".hermes")
+    values: dict = {}
+    try:
+        with open(os.path.join(home, ".env"), encoding="utf-8") as fh:
+            for line in fh:
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                key, val = stripped.split("=", 1)
+                val = val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
+                values[key.strip()] = val
+    except OSError:
+        pass
+    return values
+
+
+def _resolve_env(env):
+    """Environment build_profile() reads from.
+
+    An explicit ``env`` (including an empty dict) is used verbatim so callers
+    stay in full control. Only the ambient case (``env is None``) augments
+    ``os.environ`` with ``$HERMES_HOME/.env`` -- Hermes keeps provider config
+    like ``CLOUDFLARE_ACCOUNT_ID`` there and does not export it to ``os.environ``,
+    so without this the account id is missing and no endpoint can be built.
+    ``os.environ`` still wins over ``.env``.
+    """
+    if env is not None:
+        return env
+    dotenv = _load_dotenv_values()
+    if not dotenv:
+        return os.environ
+    merged = dict(dotenv)
+    merged.update(os.environ)
+    return merged
+
+
 def build_profile(env: Mapping[str, str] | None = None) -> CloudflareProfile:
     """Build a profile from a concrete environment snapshot."""
-    values = os.environ if env is None else env
+    values = _resolve_env(env)
     base_url = build_inference_base_url(values)
     env_vars = ("CLOUDFLARE_WORKERS_AI_API_TOKEN",) if base_url else ()
     return CloudflareProfile(
